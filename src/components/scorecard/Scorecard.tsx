@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import type { Player } from '../../games/types.ts'
-import { usePersistentScorecard } from '../../hooks/scorecard/usePersistentScorecard.ts'
-import type { ScorecardState } from '../../services/scorecardStorage.ts'
+import type { UpdateScorecard } from '../../hooks/scorecard/usePersistentScorecard.ts'
+import {
+	getDefaultWinningScore,
+	getStandings,
+	getTargetResult,
+	getWinningScore,
+	isRoundComplete,
+} from '../../services/scorecardStandings.ts'
+import { EMPTY_SCORECARD, type ScorecardState } from '../../services/scorecardStorage.ts'
 import AddPlayersDialog from '../AddPlayersDialog.tsx'
 import ChangePlayerDialog from '../ChangePlayerDialog'
 import ScoreDialog from '../ScoreDialog.tsx'
@@ -9,6 +17,7 @@ import Button from '../ui/Button.tsx'
 import ConfirmDialog from '../ui/ConfirmDialog.tsx'
 import Dialog from '../ui/Dialog.tsx'
 import RepeatButton from '../ui/RepeatButton.tsx'
+import ResumeScorecardDialog from './ResumeScorecardDialog.tsx'
 
 interface ScoreSelection {
 	playerId: string
@@ -26,30 +35,49 @@ interface Confirmation {
 const totalScore = (player: Player) =>
 	player.scores.reduce<number>((total, score) => total + (score ?? 0), 0)
 
+function minimumResumeTarget(standings: ReturnType<typeof getStandings>) {
+	const highestTotal = standings.reduce((highest, { total }) => Math.max(highest, total), 0)
+	return Math.floor(highestTotal) + 1
+}
+
 interface ScorecardProps {
-	storageKey: string
+	state: ScorecardState
+	setState: UpdateScorecard
+	saveFailed: boolean
+	onRematch?: () => void
 	scoringDirection?: 'lowest' | 'highest'
-	roundLabel?: string
+	winningScore?: number
 	quickScores?: number[]
 }
 
 export default function Scorecard({
-	storageKey,
+	state,
+	setState: updateScorecard,
+	saveFailed,
+	onRematch,
 	scoringDirection = 'lowest',
-	roundLabel = 'Round',
+	winningScore: defaultWinningScore,
 	quickScores = [-2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
 }: ScorecardProps) {
-	const { state, setState, resetState } = usePersistentScorecard(storageKey)
+	const hasWinningTarget = getDefaultWinningScore(state, defaultWinningScore) !== undefined
+	const setState: UpdateScorecard = (update) =>
+		updateScorecard((previous) => (previous.finished ? previous : update(previous)))
 	const [scoreToChange, setScoreToChange] = useState<ScoreSelection | null>(null)
 	const [playerToChange, setPlayerToChange] = useState<Player | null>(null)
 	const [playersModalOpen, setPlayersModalOpen] = useState(false)
 	const [activeRound, setActiveRound] = useState(() => state.rounds.at(-1) ?? 1)
-	const [mobileView, setMobileView] = useState<'round' | 'scores'>('round')
+	const [activeView, setActiveView] = useState<'round' | 'scores'>('round')
 	const [roundSummaryOpen, setRoundSummaryOpen] = useState(false)
+	const [resumeDialogOpen, setResumeDialogOpen] = useState(false)
 	const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
 	const [undoState, setUndoState] = useState<ScorecardState | null>(null)
 	const [toast, setToast] = useState<string | null>(null)
 	const toastTimer = useRef<number | null>(null)
+	const resultsHeading = useRef<HTMLHeadingElement>(null)
+
+	useEffect(() => {
+		if (state.finished && hasWinningTarget) resultsHeading.current?.focus()
+	}, [state.finished, hasWinningTarget])
 
 	useEffect(
 		() => () => {
@@ -77,102 +105,166 @@ export default function Scorecard({
 		(player) => player.scores[currentRound - 1] === null
 	).length
 	const currentRoundComplete = players.length > 0 && scoresRemaining === 0
-	const latestRoundComplete =
-		players.length > 0 && players.every((player) => player.scores[latestRound - 1] !== null)
+	const latestRoundComplete = isRoundComplete(state, latestRound)
 
 	const totals = useMemo(
 		() => new Map(players.map((player) => [player.id, totalScore(player)])),
 		[players]
 	)
-	const playersWithScores = players.filter((player) =>
-		player.scores.some((score) => score !== null)
-	)
-	const bestTotal =
-		playersWithScores.length > 0
-			? scoringDirection === 'lowest'
-				? Math.min(...playersWithScores.map((player) => totals.get(player.id) ?? 0))
-				: Math.max(...playersWithScores.map((player) => totals.get(player.id) ?? 0))
+	const standings = getStandings(state, scoringDirection)
+	const leaders = standings.filter((entry) => entry.rank === 1)
+	const winningScore = getWinningScore(state, defaultWinningScore)
+	const targetResult = getTargetResult(standings, latestRoundComplete, winningScore)
+	const winner = targetResult?.winner
+	const canEndGame = winningScore === undefined ? leaders.length > 0 : Boolean(winner)
+	const targetMessage = winner
+		? `${winner.player.name} wins with ${winner.total} points.`
+		: targetResult
+			? `Tied at ${targetResult.tiedAt} points. Play another round.`
 			: null
-	const rankedPlayers = [...players].sort(
-		(a, b) =>
-			(scoringDirection === 'lowest' ? 1 : -1) *
-			((totals.get(a.id) ?? 0) - (totals.get(b.id) ?? 0))
-	)
 
 	const setPlayerScore = (id: string, round: number, score: number) => {
-		setState((previous) => ({
-			...previous,
-			players: previous.players.map((player) => {
-				if (player.id !== id) return player
-				const scores = [...player.scores]
-				while (scores.length < previous.rounds.length) scores.push(null)
-				scores[round - 1] = score
-				return { ...player, scores }
-			}),
-		}))
+		let finished = false
+		const saved = setState((previous) => {
+			if (
+				!previous.rounds.includes(round) ||
+				!previous.players.some((player) => player.id === id)
+			) {
+				return previous
+			}
+			const next = {
+				...previous,
+				players: previous.players.map((player) => {
+					if (player.id !== id) return player
+					const scores = [...player.scores]
+					while (scores.length < previous.rounds.length) scores.push(null)
+					scores[round - 1] = score
+					return { ...player, scores }
+				}),
+			}
+			const target = getWinningScore(previous, defaultWinningScore)
+			if (target === undefined || !isRoundComplete(next, next.rounds.at(-1) ?? 1)) {
+				return next
+			}
+
+			finished = Boolean(
+				getTargetResult(
+					getStandings(next, next.settings?.scoringDirection ?? scoringDirection),
+					true,
+					target
+				)?.winner
+			)
+			return finished ? { ...next, finished: true } : next
+		})
+		if (!saved) return null
+		if (!finished) return 'saved'
+
+		setScoreToChange(null)
+		setRoundSummaryOpen(false)
+		setUndoState(null)
+		setToast(null)
+		return 'finished'
 	}
 
 	const addRound = () => {
 		const nextRound = state.rounds.length + 1
-		setState((previous) => ({
-			...previous,
-			rounds: [...previous.rounds, previous.rounds.length + 1],
-			players: previous.players.map((player) => ({
-				...player,
-				scores: [...player.scores, null],
-			})),
-		}))
+		const added = setState((previous) => {
+			if (previous.rounds.length !== latestRound || !isRoundComplete(previous, latestRound))
+				return previous
+			const target = getWinningScore(previous, defaultWinningScore)
+			if (
+				target !== undefined &&
+				getTargetResult(
+					getStandings(previous, previous.settings?.scoringDirection ?? scoringDirection),
+					true,
+					target
+				)?.winner
+			) {
+				return previous
+			}
+			return {
+				...previous,
+				rounds: [...previous.rounds, nextRound],
+				players: previous.players.map((player) => ({
+					...player,
+					scores: [...player.scores, null],
+				})),
+			}
+		})
+		if (!added) return
 		setActiveRound(nextRound)
-		setMobileView('round')
-		showToast(`${roundLabel} ${nextRound} started`)
+		setActiveView('round')
+		showToast(`Round ${nextRound} started`)
 	}
 
 	const removeRound = () => {
 		if (state.rounds.length === 1) return
-		setUndoState({
-			rounds: [...state.rounds],
-			players: state.players.map((player) => ({ ...player, scores: [...player.scores] })),
-		})
 		const removedRound = latestRound
-		setState((previous) => ({
-			...previous,
-			rounds: previous.rounds.slice(0, -1),
-			players: previous.players.map((player) => ({
-				...player,
-				scores: player.scores.slice(0, -1),
-			})),
-		}))
+		let snapshot = state
+		const removed = setState((previous) => {
+			if (previous.rounds.at(-1) !== removedRound) return previous
+			snapshot = previous
+			return {
+				...previous,
+				rounds: previous.rounds.slice(0, -1),
+				players: previous.players.map((player) => ({
+					...player,
+					scores: player.scores.slice(0, -1),
+				})),
+			}
+		})
+		if (!removed) return
+		setUndoState({ rounds: snapshot.rounds, players: snapshot.players })
 		setActiveRound(Math.max(1, latestRound - 1))
-		showToast(`${roundLabel} ${removedRound} removed`, true)
+		showToast(`Round ${removedRound} removed`, true)
 	}
 
 	const undoRemoveRound = () => {
 		if (!undoState) return
-		setState(undoState)
+		const restored = setState((previous) => {
+			if (previous.rounds.length !== undoState.rounds.length - 1) return previous
+			const scores = new Map(
+				undoState.players.map((player) => [player.id, player.scores.at(-1)])
+			)
+			return {
+				...previous,
+				rounds: undoState.rounds,
+				players: previous.players.map((player) => ({
+					...player,
+					scores: [...player.scores, scores.get(player.id) ?? null],
+				})),
+			}
+		})
+		if (!restored) return
 		setActiveRound(undoState.rounds.at(-1) ?? 1)
 		setUndoState(null)
-		showToast(`${roundLabel} restored`)
+		showToast('Round restored')
 	}
 
-	const addPlayer = (rawName: string) => {
-		const name = rawName.trim()
-		if (!name) return
-		if (players.some((player) => player.name.toLowerCase() === name.toLowerCase())) {
-			showToast('That player name is already in use')
-			return
+	const addPlayer = (name: string) => {
+		const added = setState((previous) => {
+			if (
+				previous.players.some((player) => player.name.toLowerCase() === name.toLowerCase())
+			) {
+				return previous
+			}
+			return {
+				...previous,
+				players: [
+					...previous.players,
+					{
+						id: crypto.randomUUID(),
+						name,
+						scores: Array<number | null>(previous.rounds.length).fill(null),
+					},
+				],
+			}
+		})
+		if (added) {
+			setUndoState(null)
+			setToast(null)
 		}
-		setState((previous) => ({
-			...previous,
-			players: [
-				...previous.players,
-				{
-					id: crypto.randomUUID(),
-					name,
-					scores: Array<number | null>(previous.rounds.length).fill(null),
-				},
-			],
-		}))
-		showToast(`${name} added`)
+		return added
 	}
 
 	const changePlayerName = (id: string, rawName: string) => {
@@ -218,17 +310,19 @@ export default function Scorecard({
 	}
 
 	const clearScores = () => {
-		setState((previous) => ({
+		const cleared = setState((previous) => ({
+			...previous,
 			players: previous.players.map((player) => ({ ...player, scores: [null] })),
 			rounds: [1],
 		}))
+		if (!cleared) return
 		setActiveRound(1)
 		setUndoState(null)
 		showToast('Scores reset')
 	}
 
 	const resetScorecard = () => {
-		resetState()
+		if (!setState((previous) => ({ ...previous, ...EMPTY_SCORECARD }))) return
 		setActiveRound(1)
 		setUndoState(null)
 		showToast('Scorecard reset')
@@ -248,7 +342,7 @@ export default function Scorecard({
 	const askToResetScores = () =>
 		setConfirmation({
 			title: 'Reset all scores?',
-			message: `This clears every ${roundLabel.toLowerCase()} but keeps your players.`,
+			message: 'This clears every round but keeps your players.',
 			confirmLabel: 'Reset Scores',
 			onConfirm: clearScores,
 		})
@@ -261,378 +355,471 @@ export default function Scorecard({
 			onConfirm: resetScorecard,
 		})
 
-	return (
-		<div className="h-full w-full">
-			<div className="mobile-scorecard">
-				<div className="scorecard-view-switch" role="tablist" aria-label="Scorecard view">
-					<button
-						role="tab"
-						aria-selected={mobileView === 'round'}
-						onClick={() => setMobileView('round')}
-					>
-						Current {roundLabel}
-					</button>
-					<button
-						role="tab"
-						aria-selected={mobileView === 'scores'}
-						onClick={() => setMobileView('scores')}
-					>
-						Scores
-					</button>
-				</div>
+	const endGame = () => {
+		if (!canEndGame) return
+		setRoundSummaryOpen(false)
+		const finish = () => {
+			setState((previous) => {
+				const latestStandings = getStandings(
+					previous,
+					previous.settings?.scoringDirection ?? scoringDirection
+				)
+				const roundComplete = isRoundComplete(previous, previous.rounds.at(-1) ?? 1)
+				const target = getWinningScore(previous, defaultWinningScore)
+				const result = getTargetResult(latestStandings, roundComplete, target)
+				if (target === undefined ? latestStandings[0]?.rank !== 1 : !result?.winner)
+					return previous
+				return { ...previous, finished: true }
+			})
+			setUndoState(null)
+			setToast(null)
+		}
+		if (standings.some(({ missingScores }) => missingScores > 0)) {
+			setConfirmation({
+				title: 'End game?',
+				message: 'Only completed rounds count toward the final standings.',
+				confirmLabel: 'End Game',
+				onConfirm: finish,
+			})
+		} else {
+			finish()
+		}
+	}
 
+	const resumeScorecard = (target?: number | null) => {
+		let resumedRound = latestRound
+		const resumed = updateScorecard((previous) => {
+			if (!previous.finished) return previous
+			if (
+				typeof target === 'number' &&
+				(!Number.isSafeInteger(target) ||
+					target <
+						minimumResumeTarget(
+							getStandings(
+								previous,
+								previous.settings?.scoringDirection ?? scoringDirection
+							)
+						))
+			)
+				return previous
+
+			resumedRound = previous.rounds.at(-1) ?? 1
+			return { ...previous, finished: false, winningScoreOverride: target }
+		})
+		if (resumed) {
+			setActiveRound(resumedRound)
+			setActiveView('round')
+			setResumeDialogOpen(false)
+		}
+		return resumed
+	}
+
+	const startRematch = () => {
+		if (onRematch) {
+			onRematch()
+			return
+		}
+		setConfirmation({
+			title: 'Play again?',
+			message: 'This starts a new game with the same players and clears these results.',
+			confirmLabel: 'Play Again',
+			onConfirm: () => {
+				const started = updateScorecard((previous) => {
+					if (!previous.finished) return previous
+					return {
+						...previous,
+						finished: false,
+						rounds: [1],
+						players: previous.players.map((player) => ({ ...player, scores: [null] })),
+					}
+				})
+				if (started) {
+					setActiveRound(1)
+					setActiveView('round')
+				}
+			},
+		})
+	}
+
+	const confirmDialog = (
+		<ConfirmDialog
+			opened={confirmation !== null}
+			title={confirmation?.title ?? ''}
+			message={confirmation?.message ?? ''}
+			confirmLabel={confirmation?.confirmLabel ?? 'Confirm'}
+			onCancel={() => setConfirmation(null)}
+			onConfirm={() => {
+				const action = confirmation?.onConfirm
+				setConfirmation(null)
+				action?.()
+			}}
+		/>
+	)
+	const saveError = saveFailed && (
+		<p className="scorecard-error" role="alert">
+			Changes couldn't be saved on this device.
+		</p>
+	)
+
+	if (state.finished) {
+		const winner = leaders.length === 1 ? leaders[0] : undefined
+		const minimumTarget = minimumResumeTarget(standings)
+		return (
+			<section className="game-results" aria-labelledby="game-results-title">
+				<h2
+					id="game-results-title"
+					className={winner ? 'game-results-winner' : undefined}
+					ref={resultsHeading}
+					tabIndex={-1}
+				>
+					{winner ? `${winner.player.name} wins!` : 'Game complete'}
+				</h2>
+				{winner && (
+					<p className="game-results-score">
+						{winner.total} {winner.total === 1 ? 'point' : 'points'}
+					</p>
+				)}
+				{leaders.length > 1 && (
+					<p className="game-results-tie">
+						{leaders.map(({ player }) => player.name).join(' & ')} tied for first
+					</p>
+				)}
+				<div className="round-summary-list" aria-label="Final totals">
+					{standings.map(({ player, rank, total }) => (
+						<div key={player.id}>
+							<span>{player.name}</span>
+							<strong>{total}</strong>
+							<small>Rank {rank}</small>
+						</div>
+					))}
+				</div>
+				{standings.some(({ missingScores }) => missingScores > 0) && (
+					<p className="scorecard-hint">Final totals include completed rounds only.</p>
+				)}
+				<Button
+					onClick={() => {
+						if (!hasWinningTarget) resumeScorecard()
+						else setResumeDialogOpen(true)
+					}}
+				>
+					Resume Scorecard
+				</Button>
+				<Button variant="secondary" onClick={startRematch}>
+					Play Again
+				</Button>
+				<Link
+					to="/"
+					className="app-button app-button--outline flex items-center justify-center"
+				>
+					Back to Home
+				</Link>
+				{!resumeDialogOpen && saveError}
+				{confirmDialog}
+				{resumeDialogOpen && (
+					<ResumeScorecardDialog
+						minimumTarget={minimumTarget}
+						initialTarget={Math.max(
+							winningScore ?? defaultWinningScore ?? 1,
+							minimumTarget
+						)}
+						onResume={resumeScorecard}
+						onCancel={() => setResumeDialogOpen(false)}
+					/>
+				)}
+			</section>
+		)
+	}
+
+	return (
+		<div className="scorecard">
+			{saveError}
+			{hasWinningTarget && (
+				<p className="game-target-status" role="status">
+					{targetMessage ??
+						(winningScore === undefined
+							? 'Endless play'
+							: `Winning target: ${winningScore} points`)}
+				</p>
+			)}
+			<div className="scorecard-view-switch" role="tablist" aria-label="Scorecard view">
+				<button
+					role="tab"
+					aria-selected={activeView === 'round'}
+					onClick={() => setActiveView('round')}
+				>
+					Current Round
+				</button>
+				<button
+					role="tab"
+					aria-selected={activeView === 'scores'}
+					onClick={() => setActiveView('scores')}
+				>
+					Scores
+				</button>
+			</div>
+
+			{!saveFailed && (
 				<div className="save-status" role="status">
 					<span aria-hidden="true">✓</span> Saved on this device
 				</div>
+			)}
 
-				{mobileView === 'round' ? (
-					<>
-						<div
-							className="round-picker"
-							aria-label={`Choose a ${roundLabel.toLowerCase()}`}
+			{activeView === 'round' ? (
+				<>
+					<div className="round-picker" aria-label="Choose a round">
+						<button
+							type="button"
+							aria-label="Previous round"
+							disabled={currentRound === state.rounds[0]}
+							onClick={() => setActiveRound(Math.max(1, currentRound - 1))}
 						>
-							<button
-								type="button"
-								aria-label={`Previous ${roundLabel.toLowerCase()}`}
-								disabled={currentRound === state.rounds[0]}
-								onClick={() => setActiveRound(Math.max(1, currentRound - 1))}
-							>
-								‹
-							</button>
-							<div aria-live="polite">
-								<span>{roundLabel}</span>
-								<strong>{currentRound}</strong>
-								<small>of {state.rounds.length}</small>
-							</div>
-							<button
-								type="button"
-								aria-label={`Next ${roundLabel.toLowerCase()}`}
-								disabled={currentRound === latestRound}
-								onClick={() =>
-									setActiveRound(Math.min(state.rounds.length, currentRound + 1))
-								}
-							>
-								›
-							</button>
+							‹
+						</button>
+						<div aria-live="polite">
+							<span>Round</span>
+							<strong>{currentRound}</strong>
+							<small>of {state.rounds.length}</small>
 						</div>
+						<button
+							type="button"
+							aria-label="Next round"
+							disabled={currentRound === latestRound}
+							onClick={() =>
+								setActiveRound(Math.min(state.rounds.length, currentRound + 1))
+							}
+						>
+							›
+						</button>
+					</div>
 
-						{players.length === 0 ? (
-							<div className="scorecard-empty">
-								<strong>No players yet</strong>
-								<span>Add everyone who is playing to get started.</span>
-							</div>
-						) : (
-							<div className="mobile-player-list">
-								{players.map((player) => {
-									const score = player.scores[currentRound - 1] ?? null
-									const isLeader =
-										bestTotal !== null && totals.get(player.id) === bestTotal
-									return (
-										<div
-											className={`mobile-player-row ${score === null ? 'mobile-player-row--missing' : ''}`}
-											key={player.id}
+					{players.length === 0 ? (
+						<div className="scorecard-empty">
+							<strong>No players yet</strong>
+						</div>
+					) : (
+						<div className="scorecard-player-list">
+							{players.map((player) => {
+								const score = player.scores[currentRound - 1] ?? null
+								const isLeader = leaders.some(
+									(entry) => entry.player.id === player.id
+								)
+								return (
+									<div
+										className={`scorecard-player-row ${score === null ? 'scorecard-player-row--missing' : ''}`}
+										key={player.id}
+									>
+										<button
+											type="button"
+											className="scorecard-player-info"
+											aria-label={`Edit ${player.name}`}
+											onClick={() => setPlayerToChange(player)}
 										>
+											<strong>
+												{player.name}
+												{isLeader && (
+													<span className="leader-badge">Leader</span>
+												)}
+											</strong>
+											<span
+												className="scorecard-player-total"
+												key={totals.get(player.id) ?? 0}
+											>
+												Total {totals.get(player.id) ?? 0}
+											</span>
+										</button>
+										<div className="player-score-control">
+											<RepeatButton
+												aria-label={`Decrease ${player.name}'s score`}
+												onPress={() =>
+													setPlayerScore(
+														player.id,
+														currentRound,
+														(score ?? 0) - 1
+													)
+												}
+											>
+												−
+											</RepeatButton>
 											<button
 												type="button"
-												className="mobile-player-info"
-												aria-label={`Edit ${player.name}`}
-												onClick={() => setPlayerToChange(player)}
+												className={`player-score-value ${score === null ? 'player-score-value--missing' : ''}`}
+												aria-label={
+													score === null
+														? `Add score for ${player.name}, round ${currentRound}`
+														: `Edit ${player.name}, round ${currentRound}, score ${score}`
+												}
+												onClick={() =>
+													setScoreToChange({
+														playerId: player.id,
+														round: currentRound,
+														prevScore: score,
+													})
+												}
 											>
-												<strong>
-													{player.name}
-													{isLeader && (
-														<span className="leader-badge">Leader</span>
-													)}
-												</strong>
-												<span
-													className="mobile-player-total"
-													key={totals.get(player.id) ?? 0}
-												>
-													Total {totals.get(player.id) ?? 0}
-												</span>
+												{score ?? 'Add score'}
 											</button>
-											<div className="mobile-score-control">
-												<RepeatButton
-													aria-label={`Decrease ${player.name}'s score`}
-													onPress={() =>
-														setPlayerScore(
-															player.id,
-															currentRound,
-															(score ?? 0) - 1
-														)
-													}
-												>
-													−
-												</RepeatButton>
-												<button
-													type="button"
-													className={`mobile-score-value ${score === null ? 'mobile-score-value--missing' : ''}`}
-													aria-label={`Edit ${player.name}, ${roundLabel.toLowerCase()} ${currentRound}, ${score === null ? 'score not entered' : `score ${score}`}`}
-													onClick={() =>
-														setScoreToChange({
-															playerId: player.id,
-															round: currentRound,
-															prevScore: score,
-														})
-													}
-												>
-													{score ?? '—'}
-												</button>
-												<RepeatButton
-													aria-label={`Increase ${player.name}'s score`}
-													onPress={() =>
-														setPlayerScore(
-															player.id,
-															currentRound,
-															(score ?? 0) + 1
-														)
-													}
-												>
-													+
-												</RepeatButton>
-											</div>
+											<RepeatButton
+												aria-label={`Increase ${player.name}'s score`}
+												onPress={() =>
+													setPlayerScore(
+														player.id,
+														currentRound,
+														(score ?? 0) + 1
+													)
+												}
+											>
+												+
+											</RepeatButton>
 										</div>
-									)
-								})}
-							</div>
-						)}
+									</div>
+								)
+							})}
+						</div>
+					)}
 
-						<Button
-							className="mobile-add-player"
-							variant="ghost"
-							fullWidth
-							onClick={() => setPlayersModalOpen(true)}
-						>
-							+ Add Player
-						</Button>
+					<Button
+						className="scorecard-add-player"
+						variant="ghost"
+						fullWidth
+						onClick={() => setPlayersModalOpen(true)}
+					>
+						+ Add Player
+					</Button>
 
-						<details className="scorecard-options">
-							<summary>Scorecard options</summary>
-							<div>
-								<Button
-									variant="outline"
-									fullWidth
-									onClick={removeRound}
-									disabled={state.rounds.length === 1}
-								>
-									Remove Last {roundLabel}
+					<details className="scorecard-options">
+						<summary>Options</summary>
+						<div>
+							{canEndGame && (
+								<Button variant="outline" fullWidth onClick={endGame}>
+									End Game
 								</Button>
-								<Button
-									variant="outline"
-									fullWidth
-									onClick={askToResetScores}
-									disabled={
-										!players.some((player) =>
-											player.scores.some((score) => score !== null)
-										)
-									}
-								>
-									Reset Scores
-								</Button>
-								<Button variant="danger" fullWidth onClick={askToResetScorecard}>
-									Reset Scorecard
-								</Button>
-							</div>
-						</details>
-
-						{currentRound < latestRound ? (
+							)}
 							<Button
-								className="mobile-next-round"
+								variant="outline"
 								fullWidth
-								onClick={() => setActiveRound(latestRound)}
+								onClick={removeRound}
+								disabled={state.rounds.length === 1}
 							>
-								Go to Current {roundLabel}
+								Remove Last Round
 							</Button>
-						) : (
 							<Button
-								className="mobile-next-round"
+								variant="outline"
+								fullWidth
+								onClick={askToResetScores}
+								disabled={
+									!players.some((player) =>
+										player.scores.some((score) => score !== null)
+									)
+								}
+							>
+								Reset Scores
+							</Button>
+							<Button variant="danger" fullWidth onClick={askToResetScorecard}>
+								Reset Scorecard
+							</Button>
+						</div>
+					</details>
+
+					{currentRound < latestRound ? (
+						<Button
+							className="scorecard-next-round"
+							fullWidth
+							onClick={() => setActiveRound(latestRound)}
+						>
+							Go to Current Round
+						</Button>
+					) : (
+						players.length > 0 && (
+							<Button
+								className="scorecard-next-round"
 								fullWidth
 								disabled={!currentRoundComplete}
 								onClick={() => setRoundSummaryOpen(true)}
 							>
-								{players.length === 0
-									? 'Add players to begin'
-									: scoresRemaining > 0
-										? `${scoresRemaining} ${scoresRemaining === 1 ? 'score' : 'scores'} left`
-										: `Finish ${roundLabel}`}
+								{scoresRemaining > 0
+									? `${scoresRemaining} ${scoresRemaining === 1 ? 'score' : 'scores'} left`
+									: 'Finish Round'}
 							</Button>
-						)}
-					</>
-				) : (
-					<div className="mobile-scores-view">
-						{players.length === 0 ? (
-							<div className="scorecard-empty">
-								<strong>No scores yet</strong>
-								<span>
-									Add players and complete a {roundLabel.toLowerCase()} to see
-									standings.
-								</span>
-							</div>
-						) : (
-							<>
-								{bestTotal !== null && (
-									<div className="leader-card">
-										<span>
-											Current{' '}
-											{playersWithScores.filter(
-												(player) => totals.get(player.id) === bestTotal
-											).length > 1
-												? 'leaders'
-												: 'leader'}
-										</span>
-										<strong>
-											{playersWithScores
-												.filter(
-													(player) => totals.get(player.id) === bestTotal
-												)
-												.map((player) => player.name)
-												.join(' & ')}
-										</strong>
-										<small>{bestTotal} points</small>
-									</div>
-								)}
-								<div className="standings-list">
-									{rankedPlayers.map((player, index) => (
-										<details key={player.id}>
-											<summary>
-												<span>{index + 1}</span>
-												<strong>{player.name}</strong>
-												<b>{totals.get(player.id) ?? 0}</b>
-											</summary>
-											<div className="round-history">
-												{state.rounds.map((round) => (
-													<button
-														type="button"
-														key={round}
-														onClick={() => {
-															setActiveRound(round)
-															setMobileView('round')
-														}}
-													>
-														<span>
-															{roundLabel.charAt(0).toUpperCase()}
-															{round}
-														</span>
-														<strong>
-															{player.scores[round - 1] ?? '—'}
-														</strong>
-													</button>
-												))}
-											</div>
-										</details>
-									))}
+						)
+					)}
+				</>
+			) : (
+				<div className="scorecard-scores-view">
+					{players.length === 0 ? (
+						<div className="scorecard-empty">
+							<strong>No scores yet</strong>
+							<span>Add players and complete a round to see standings.</span>
+						</div>
+					) : (
+						<>
+							{leaders.length > 0 && (
+								<div className="leader-card">
+									<span>
+										{leaders.length > 1 ? 'Tied for first' : 'Current leader'}
+									</span>
+									<strong>
+										{leaders.map(({ player }) => player.name).join(' & ')}
+									</strong>
+									<small>{leaders[0].total} points</small>
 								</div>
-							</>
-						)}
-					</div>
-				)}
-			</div>
-
-			<div className="desktop-scorecard">
-				<div className="scorecard-actions scorecard-actions--primary">
-					<Button onClick={() => setPlayersModalOpen(true)}>Add Player</Button>
-					<Button onClick={addRound} disabled={!latestRoundComplete}>
-						Add {roundLabel}
-					</Button>
-				</div>
-				{players.length === 0 && (
-					<div className="scorecard-empty">
-						<strong>No players yet</strong>
-						<span>Add everyone who is playing to get started.</span>
-					</div>
-				)}
-				<div className="scorecard-table-wrap">
-					<table className="scorecard-table">
-						<thead>
-							<tr>
-								<th scope="col" className="text-left">
-									Player
-								</th>
-								{state.rounds.map((round) => (
-									<th scope="col" key={round} className="text-center">
-										{round}
-									</th>
-								))}
-								<th scope="col" className="text-center">
-									Total
-								</th>
-							</tr>
-						</thead>
-						<tbody>
-							{players.map((player) => (
-								<tr key={player.id}>
-									<th
-										scope="row"
-										className="scorecard-player-cell text-left font-normal"
-									>
-										<button
-											className="scorecard-table__edit"
-											onClick={() => setPlayerToChange(player)}
-										>
-											{player.name}
-										</button>
-									</th>
-									{state.rounds.map((round) => {
-										const score = player.scores[round - 1] ?? null
-										return (
-											<td
-												key={`${player.id}-${round}`}
-												className="text-center"
-											>
+							)}
+							<p className="standings-note">
+								{leaders.length === 0
+									? "Enter every player's score for a round to see standings."
+									: ''}
+							</p>
+							<div className="standings-list">
+								{standings.map(({ player, rank, total, missingScores }) => (
+									<details key={player.id}>
+										<summary>
+											<span className="standings-rank">
+												<span className="sr-only">
+													{rank === null ? 'Unranked' : 'Rank '}
+												</span>
+												{rank ?? <span aria-hidden="true">—</span>}
+											</span>
+											<span className="standings-player">
+												<strong>{player.name}</strong>
+												{missingScores > 0 && (
+													<small>
+														{missingScores}{' '}
+														{missingScores === 1 ? 'score' : 'scores'}{' '}
+														missing
+													</small>
+												)}
+											</span>
+											{rank !== null && <b>{total}</b>}
+										</summary>
+										<div className="round-history">
+											{state.rounds.map((round) => (
 												<button
-													className={`scorecard-table__edit ${score === null ? 'scorecard-table__edit--missing' : ''}`}
-													onClick={() =>
-														setScoreToChange({
-															playerId: player.id,
-															round,
-															prevScore: score,
-														})
-													}
+													type="button"
+													key={round}
+													onClick={() => {
+														setActiveRound(round)
+														setActiveView('round')
+													}}
 												>
-													{score ?? '—'}
+													<span>R{round}</span>
+													<strong>
+														{player.scores[round - 1] ?? '—'}
+													</strong>
 												</button>
-											</td>
-										)
-									})}
-									<td className="text-center font-bold">
-										{totals.get(player.id) ?? 0}
-									</td>
-								</tr>
-							))}
-						</tbody>
-					</table>
+											))}
+										</div>
+									</details>
+								))}
+							</div>
+						</>
+					)}
 				</div>
-				<div className="scorecard-actions scorecard-actions--secondary">
-					<Button
-						variant="outline"
-						onClick={removeRound}
-						disabled={state.rounds.length === 1}
-					>
-						Remove {roundLabel}
-					</Button>
-					<Button
-						variant="outline"
-						onClick={askToResetScores}
-						disabled={
-							!players.some((player) => player.scores.some((score) => score !== null))
-						}
-					>
-						Reset Scores
-					</Button>
-				</div>
-				<div className="scorecard-reset">
-					<Button className="px-8" variant="danger" onClick={askToResetScorecard}>
-						Reset Scorecard
-					</Button>
-				</div>
-			</div>
+			)}
 
 			<AddPlayersDialog
 				sheetOpened={playersModalOpen}
-				onClose={(name) => {
-					setPlayersModalOpen(false)
-					if (name) addPlayer(name)
-				}}
+				players={players}
+				onAdd={addPlayer}
+				onClose={() => setPlayersModalOpen(false)}
 			/>
 
 			{scoreToChange && scoreSelectionPlayer && (
@@ -642,16 +829,16 @@ export default function Scorecard({
 					prevScore={scoreToChange.prevScore}
 					playerName={scoreSelectionPlayer.name}
 					round={scoreToChange.round}
-					roundLabel={roundLabel}
 					quickScores={quickScores}
 					onSaveAndNext={
 						nextScorePlayer
 							? (score) => {
-									setPlayerScore(
+									const result = setPlayerScore(
 										scoreToChange.playerId,
 										scoreToChange.round,
 										score
 									)
+									if (result !== 'saved') return
 									setScoreToChange({
 										playerId: nextScorePlayer.id,
 										round: scoreToChange.round,
@@ -664,8 +851,10 @@ export default function Scorecard({
 					onClose={(score) => {
 						const selection = scoreToChange
 						setScoreToChange(null)
-						if (score !== undefined) {
-							setPlayerScore(selection.playerId, selection.round, score)
+						if (
+							score !== undefined &&
+							setPlayerScore(selection.playerId, selection.round, score) === 'saved'
+						) {
 							showToast('Score updated')
 						}
 					}}
@@ -707,12 +896,11 @@ export default function Scorecard({
 
 			<Dialog
 				opened={roundSummaryOpen}
-				ariaLabel={`${roundLabel} ${currentRound} complete`}
+				ariaLabel={`Round ${currentRound} complete`}
 				onClose={() => setRoundSummaryOpen(false)}
 			>
-				<h2 className="dialog-title">
-					{roundLabel} {currentRound} Complete
-				</h2>
+				<h2 className="dialog-title">Round {currentRound} Complete</h2>
+				{targetMessage && <p className="dialog-context">{targetMessage}</p>}
 				<div className="round-summary-list">
 					{players.map((player) => (
 						<div key={player.id}>
@@ -723,33 +911,33 @@ export default function Scorecard({
 					))}
 				</div>
 				<div className="dialog-actions">
-					<Button
-						fullWidth
-						onClick={() => {
-							setRoundSummaryOpen(false)
-							addRound()
-						}}
-					>
-						Start {roundLabel} {state.rounds.length + 1}
-					</Button>
+					{!winner && (
+						<Button
+							fullWidth
+							onClick={() => {
+								setRoundSummaryOpen(false)
+								addRound()
+							}}
+						>
+							Start Round {state.rounds.length + 1}
+						</Button>
+					)}
+					{canEndGame && (
+						<Button
+							variant={winner ? 'primary' : 'secondary'}
+							fullWidth
+							onClick={endGame}
+						>
+							End Game
+						</Button>
+					)}
 					<Button variant="ghost" fullWidth onClick={() => setRoundSummaryOpen(false)}>
-						Stay on This {roundLabel}
+						Stay on This Round
 					</Button>
 				</div>
 			</Dialog>
 
-			<ConfirmDialog
-				opened={confirmation !== null}
-				title={confirmation?.title ?? ''}
-				message={confirmation?.message ?? ''}
-				confirmLabel={confirmation?.confirmLabel ?? 'Confirm'}
-				onCancel={() => setConfirmation(null)}
-				onConfirm={() => {
-					const action = confirmation?.onConfirm
-					setConfirmation(null)
-					action?.()
-				}}
-			/>
+			{confirmDialog}
 
 			{toast && (
 				<div className="app-toast" role="status">

@@ -1,73 +1,27 @@
-# React + TypeScript + Vite
+# Scorecard
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Scorecard is a simple static web app for keeping track of round-based games. Add your players,
+record their scores each round, and check the standings as you play. It works
+on phones, tablets, and desktops.
 
-Currently, two official plugins are available:
+## How it works
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Start with a premade scorecard for **Golf** (the card game) or **Flip 7**, or
+create a custom scorecard with your own scoring rules. Each game has its own
+scorecard, so you can keep several games going at once.
 
-## React Compiler
+Scorecards save automatically in your browser. Use **Continue Playing** to pick
+up where you left off and **Completed Games** to look back at final scores.
+Player names and scores stay in the browser profile where you entered them.
+You can use nicknames or initials. Clearing this site's data deletes saved
+games.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Optional footer links
 
-## Expanding the ESLint configuration
+Set `VITE_PUBLIC_FEEDBACK_EMAIL` and `VITE_PUBLIC_SOURCE_URL` at build time
+or in `.env.local` to show a public feedback address and HTTPS source link.
+These values are visible in the browser.
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+## Release notes
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
-
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+**1.0** initial release

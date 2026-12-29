@@ -1,12 +1,26 @@
 import type { Player } from '../games/types'
+import {
+	isGenericScorecardSettings,
+	loadLegacyGenericScorecardSettings,
+	type GenericScorecardSettings,
+} from './genericScorecardSettings'
 
 export type ScorecardState = {
 	players: Player[]
 	rounds: number[] // e.g. [1,2,3]
+	finished?: boolean
+	winningScoreOverride?: number | null
+	settings?: GenericScorecardSettings
+	createdAt?: number
 }
 
+export const EMPTY_SCORECARD: ScorecardState = { players: [], rounds: [1] }
 export const GOLF_SCORECARD_KEY = 'golfScorecard.state.v1'
 export const GENERIC_SCORECARD_KEY = 'familyGames.scorecard.generic.v1'
+
+function isWinningScore(value: unknown): value is number {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null
@@ -66,37 +80,75 @@ export function createScorecardStorage(key: string) {
 	return {
 		key,
 
-		load(fallback: ScorecardState): ScorecardState {
+		load(): ScorecardState | null {
 			try {
 				const raw = localStorage.getItem(key)
-				if (!raw) return fallback
+				if (!raw) return null
 
-				const parsed = JSON.parse(raw)
-				if (!isScorecardState(parsed)) return fallback
+				const parsed: unknown = JSON.parse(raw)
+				if (!isScorecardState(parsed)) return null
 
 				// Also sanity-check rounds (must be 1..n increasing)
 				const rounds = parsed.rounds.length > 0 ? parsed.rounds.map((_, i) => i + 1) : [1]
+				const winningScore = parsed.winningScoreOverride
 
-				return normalize({ players: parsed.players, rounds })
+				return normalize({
+					players: parsed.players,
+					rounds,
+					finished: parsed.finished === true,
+					winningScoreOverride:
+						winningScore === null || isWinningScore(winningScore)
+							? winningScore
+							: undefined,
+					settings: isGenericScorecardSettings(parsed.settings)
+						? {
+								title: parsed.settings.title,
+								scoringDirection: parsed.settings.scoringDirection,
+								winningScore: isWinningScore(parsed.settings.winningScore)
+									? parsed.settings.winningScore
+									: undefined,
+							}
+						: key === GENERIC_SCORECARD_KEY
+							? loadLegacyGenericScorecardSettings()
+							: undefined,
+					createdAt: Number.isFinite(parsed.createdAt) ? parsed.createdAt : undefined,
+				})
 			} catch {
-				return fallback
+				return null
 			}
 		},
 
-		save(state: ScorecardState): void {
+		save(state: ScorecardState): boolean {
 			try {
 				localStorage.setItem(key, JSON.stringify(state))
+				return true
 			} catch {
-				// Ignore quota and private-mode errors.
+				return false
 			}
 		},
 
-		clear(): void {
+		clear(): boolean {
 			try {
 				localStorage.removeItem(key)
+				return true
 			} catch {
-				// Ignore private-mode and storage access errors.
+				return false
 			}
 		},
 	}
+}
+
+export function listScorecardsByPrefix(prefix: string) {
+	const cards: { id: string; state: ScorecardState }[] = []
+	try {
+		for (let index = 0; index < localStorage.length; index++) {
+			const key = localStorage.key(index)
+			if (!key?.startsWith(prefix) || key.length === prefix.length) continue
+			const state = createScorecardStorage(key).load()
+			if (state) cards.push({ id: key.slice(prefix.length), state })
+		}
+	} catch {
+		return cards
+	}
+	return cards
 }

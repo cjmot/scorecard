@@ -34,7 +34,15 @@ export default function Dialog({ children, opened, onClose, ariaLabel }: DialogP
 	return createPortal(
 		<div className="app-dialog-backdrop" onMouseDown={handleBackdropClick}>
 			<div className="app-dialog" role="dialog" aria-modal="true" aria-label={ariaLabel}>
-				{children}
+				<button
+					type="button"
+					className="app-dialog__close"
+					aria-label="Close dialog"
+					onClick={onClose}
+				>
+					<span aria-hidden="true">×</span>
+				</button>
+				<div className="app-dialog__content">{children}</div>
 			</div>
 		</div>,
 		document.body

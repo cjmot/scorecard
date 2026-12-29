@@ -1,7 +1,8 @@
 import React from 'react'
 
-export interface Props {
+interface Props {
 	rules: string
+	rulesUrl?: string
 }
 
 function splitSections(text: string) {
@@ -41,7 +42,7 @@ function splitSections(text: string) {
 	return sections.filter((s) => s.body.length > 0)
 }
 
-export default function Rules({ rules }: Props) {
+export default function Rules({ rules, rulesUrl }: Props) {
 	const sections = React.useMemo(() => splitSections(rules), [rules])
 
 	return (
@@ -52,6 +53,15 @@ export default function Rules({ rules }: Props) {
 					<p className="whitespace-pre-wrap font-sans m-0">{s.body}</p>
 				</section>
 			))}
+			{rulesUrl && (
+				<a
+					className="mt-6 inline-block font-semibold text-blue-700 underline"
+					href={rulesUrl}
+					rel="noreferrer"
+				>
+					Official scoring FAQ
+				</a>
+			)}
 		</div>
 	)
 }

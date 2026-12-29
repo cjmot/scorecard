@@ -10,7 +10,6 @@ interface Props {
 	prevScore: number | null
 	playerName: string
 	round: number
-	roundLabel?: string
 	quickScores?: number[]
 }
 export default function ScoreDialog({
@@ -20,7 +19,6 @@ export default function ScoreDialog({
 	prevScore,
 	playerName,
 	round,
-	roundLabel = 'Round',
 	quickScores = [-2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
 }: Props) {
 	const [newScore, setNewScore] = useState({ value: prevScore?.toString() ?? '', changed: false })
@@ -61,7 +59,7 @@ export default function ScoreDialog({
 			>
 				<h2 className="dialog-title">Change Score</h2>
 				<p className="dialog-context">
-					{playerName} · {roundLabel} {round}
+					{playerName} · Round {round}
 				</p>
 				<div className="score-stepper">
 					<RepeatButton onPress={() => adjustScore(-1)} aria-label="Decrease score">
@@ -75,8 +73,7 @@ export default function ScoreDialog({
 						required
 						inputMode="numeric"
 						step="1"
-						placeholder={prevScore?.toString()}
-						aria-label={`Score for ${playerName}, ${roundLabel.toLowerCase()} ${round}`}
+						aria-label={`Score for ${playerName}, round ${round}`}
 						value={newScore.value}
 						onChange={(e) => setNewScore({ value: e.target.value, changed: true })}
 					/>
@@ -103,7 +100,7 @@ export default function ScoreDialog({
 					{onSaveAndNext && (
 						<Button
 							type="button"
-							variant="outline"
+							variant="secondary"
 							fullWidth
 							disabled={!scoreIsValid}
 							onClick={() => onSaveAndNext(parsedScore)}

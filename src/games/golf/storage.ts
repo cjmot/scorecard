@@ -16,8 +16,7 @@ CARD VALUES
 • Jokers (optional) = −2
 
 SPECIAL RULES
-• Pairs in the same column cancel out and score 0 points.
-• If both cards in a column match, the column is removed from scoring.
+• If both cards in a column match, that column scores 0 points.
 
 TURN ORDER
 On your turn, you may:

@@ -1,13 +1,15 @@
-import type { ComponentType } from 'react'
-
 export interface GameDefinition {
 	id: string
 	name: string
 	minPlayers: number
-	maxPlayers: number
+	maxPlayers?: number
 	description?: string
 	rules: string
-	Scorecard: ComponentType
+	rulesUrl?: string
+	scoringDirection: 'lowest' | 'highest'
+	winningScore?: number
+	quickScores: number[]
+	legacyStorageKey?: string
 }
 
 export interface Player {

@@ -1,9 +1,4 @@
-// src/games/index.ts
 import { GOLF } from './golf/meta'
+import { FLIP_SEVEN } from './flip-seven/meta'
 
-export const games = [GOLF]
-
-export const gamesById = Object.fromEntries(games.map((game) => [game.id, game]))
-export const findGamesByName = (name: string) => {
-	return games.find((game) => game.name === name)
-}
+export const games = [GOLF, FLIP_SEVEN]

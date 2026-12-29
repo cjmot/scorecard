@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react'
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 	children: ReactNode
-	variant?: 'primary' | 'outline' | 'danger' | 'ghost'
+	variant?: 'primary' | 'secondary' | 'outline' | 'danger' | 'ghost'
 	fullWidth?: boolean
 }
 
